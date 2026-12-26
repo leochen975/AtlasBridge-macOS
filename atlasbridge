@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+verb="${1:-help}"
+case "$verb" in
+  inspect|preview|test)
+    [ -x .build/AtlasBridge ] || ./build.sh
+    exec .build/AtlasBridge "$verb";;
+  apply|restore)
+    [ -x .build/AtlasBridge ] || ./build.sh
+    expected=$(/bin/cat .build/AtlasBridge.sha256)
+    actual=$(/usr/bin/shasum -a 256 .build/AtlasBridge | /usr/bin/awk '{print $1}')
+    [ "$expected" = "$actual" ] || { echo "Local binary mismatch; rebuild before continuing."; exit 1; }
+    echo "This modifies a private macOS country-code cache and can affect location-dependent Apple services. No SIP/AMFI/Gatekeeper changes. No location simulation or file locks."
+    echo "仅在自己的 Mac 上操作，先备份。可能影响依赖地区的系统服务。恢复后仍可能需要重新加载地图。"
+    printf "Type YES to continue / 输入 YES 继续: "
+    read -r confirm
+    [ "$confirm" = "YES" ] || { echo "Cancelled; no change."; exit 0; }
+    stage=$(/usr/bin/mktemp -d /private/tmp/atlasbridge-caller.XXXXXXXX)
+    trap '/bin/rm -f "$stage/tool"; /bin/rmdir "$stage"' EXIT
+    /bin/cp .build/AtlasBridge "$stage/tool"
+    /bin/chmod 700 "$stage/tool"
+    /usr/bin/osascript Scripts/authorize.applescript "$stage/tool" "$expected" "$verb";;
+  refresh-cache)
+    echo "Quit Maps normally before continuing. This only MOVES the user-level GeoServices cache to a dated sibling backup."
+    if /usr/bin/pgrep -x -u "$(/usr/bin/id -u)" Maps >/dev/null; then echo "Maps is still running. Quit it and retry."; exit 1; fi
+    cache="$HOME/Library/Caches/GeoServices"
+    if [ -d "$cache" ] && [ ! -L "$cache" ]; then
+       backup="$HOME/Library/Caches/GeoServices-atlasbridge-$(/bin/date +%Y%m%d-%H%M%S)"
+       [ ! -e "$backup" ] || { echo "Backup already exists."; exit 1; }
+       /bin/mv "$cache" "$backup"
+       echo "Cache moved; preserved at $backup"
+    else echo "No ordinary GeoServices cache folder found. No changes."; fi;;
+  demo)
+    /usr/bin/open -a Maps 'https://maps.apple.com/frame?map=explore&center=40.7484,-73.9857&pitch=55&heading=315&distance=1500&mode=none';;
+  *) echo "AtlasBridge · 寰图 | inspect | preview | test | apply | restore | refresh-cache | demo";;
+esac
